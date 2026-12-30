@@ -1,50 +1,46 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { getAdminToken } from "./api.js";
+import DashboardPage from "./pages/DashboardPage.jsx";
+import FeedPage from "./pages/FeedPage.jsx";
+import LabelPage from "./pages/LabelPage.jsx";
+import TopicsPage from "./pages/TopicsPage.jsx";
+
+const TABS = [
+  { id: "feed", label: "Play" },
+  { id: "label", label: "Label" },
+  { id: "topics", label: "Topics" },
+  { id: "dashboard", label: "Dashboard" },
+];
 
 export default function App() {
-  const [health, setHealth] = useState(null);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    fetch("/api/health")
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        return res.json();
-      })
-      .then(setHealth)
-      .catch((err) => setError(err.message));
-  }, []);
+  const [tab, setTab] = useState("feed");
+  const [adminToken, setAdminToken] = useState(getAdminToken());
 
   return (
-    <main className="container">
-      <section className="card">
-        <h1>QuizLoop</h1>
-        <p className="subtitle">Phase 1 skeleton — backend connection check</p>
+    <div className="shell">
+      <header className="topbar">
+        <span className="brand">QuizLoop</span>
+        <nav className="tabs">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              className={`tab-btn ${tab === t.id ? "active" : ""}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </header>
 
-        {error && (
-          <p className="status error">Backend unreachable: {error}</p>
+      <main className="container">
+        {tab === "feed" && <FeedPage />}
+        {tab === "label" && <LabelPage adminToken={adminToken} />}
+        {tab === "topics" && <TopicsPage adminToken={adminToken} />}
+        {tab === "dashboard" && (
+          <DashboardPage adminToken={adminToken} onTokenChange={setAdminToken} />
         )}
-
-        {!error && !health && (
-          <p className="status">Checking backend health…</p>
-        )}
-
-        {health && (
-          <dl className="health-grid">
-            <dt>API</dt>
-            <dd>{health.status}</dd>
-            <dt>Database</dt>
-            <dd>{health.database}</dd>
-            <dt>Tables created</dt>
-            <dd>{health.tables_count}</dd>
-            <dt>Gemini key set</dt>
-            <dd>{health.gemini_key_configured ? "yes" : "no"}</dd>
-            <dt>Admin token set</dt>
-            <dd>{health.admin_token_configured ? "yes" : "no"}</dd>
-          </dl>
-        )}
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }
