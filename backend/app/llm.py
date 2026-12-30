@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import json
 import os
 import random
+import re
 import time
 from typing import Any, Callable, Protocol, TypeVar
 
@@ -95,15 +96,38 @@ class LLMClient(Protocol):
 
 def _is_retryable_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    markers = ("429", "rate limit", "resource_exhausted", "quota", "503", "500", "unavailable", "timeout")
+    markers = (
+        "429",
+        "rate limit",
+        "resource_exhausted",
+        "quota",
+        "503",
+        "504",
+        "deadline_exceeded",
+        "500",
+        "unavailable",
+        "timeout",
+        "timed out",
+    )
     return any(m in msg for m in markers)
+
+
+def _extract_retry_delay_seconds(exc: Exception) -> float | None:
+    msg = str(exc)
+    m = re.search(r"retry\s+in\s+([0-9]+(?:\.[0-9]+)?)s", msg, re.I)
+    if m:
+        return float(m.group(1))
+    m2 = re.search(r"retryDelay['\"]?\s*:\s*['\"]([0-9]+(?:\.[0-9]+)?)s['\"]", msg)
+    if m2:
+        return float(m2.group(1))
+    return None
 
 
 def call_with_backoff(
     fn: Callable[[], T],
-    max_retries: int = 4,
+    max_retries: int = 5,
     base_delay: float = 1.0,
-    max_delay: float = 30.0,
+    max_delay: float = 90.0,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> T:
     attempt = 0
@@ -113,7 +137,11 @@ def call_with_backoff(
         except Exception as exc:
             if attempt >= max_retries or not _is_retryable_error(exc):
                 raise
-            delay = min(max_delay, base_delay * (2 ** attempt)) + random.uniform(0, 0.25)
+            suggested = _extract_retry_delay_seconds(exc)
+            if suggested is not None:
+                delay = min(max_delay, suggested + 2.0)
+            else:
+                delay = min(max_delay, base_delay * (2 ** attempt)) + random.uniform(0, 0.25)
             sleep_fn(delay)
             attempt += 1
 
@@ -154,15 +182,30 @@ def record_llm_call(
 class GeminiLLMClient:
     """Thin wrapper over the official unified `google-genai` SDK."""
 
-    def __init__(self, api_key: str | None = None, max_retries: int = 4) -> None:
+    def __init__(self, api_key: str | None = None, max_retries: int = 5, timeout_ms: int = 30000) -> None:
         key = api_key if api_key is not None else get_settings().gemini_api_key
         if not key:
             raise ValueError("GEMINI_API_KEY is not set in .env.")
         from google import genai  # Lazy import so tests and CLI don't require SDK at import time
+        from google.genai import types
 
         # Pass api_key explicitly so GOOGLE_API_KEY in OS env cannot silently override .env.
-        self._client = genai.Client(api_key=key)
+        # Set an explicit per-request timeout so one stalled HTTP call can't hang for minutes.
+        self._client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
         self._max_retries = max_retries
+        self._min_interval_sec = float(os.getenv("LLM_MIN_INTERVAL_SEC", "0") or 0)
+        self._last_call_at = 0.0
+
+    def _pace(self) -> None:
+        if self._min_interval_sec <= 0:
+            return
+        elapsed = time.monotonic() - self._last_call_at
+        if self._last_call_at > 0 and elapsed < self._min_interval_sec:
+            time.sleep(self._min_interval_sec - elapsed)
+        self._last_call_at = time.monotonic()
 
     def generate_json(
         self,
@@ -182,6 +225,7 @@ class GeminiLLMClient:
 
         start = time.perf_counter()
         try:
+            self._pace()
             response = call_with_backoff(
                 lambda: self._client.models.generate_content(
                     model=model,
@@ -253,6 +297,7 @@ class GeminiLLMClient:
 
         start = time.perf_counter()
         try:
+            self._pace()
             response = call_with_backoff(
                 lambda: self._client.models.embed_content(model=model, contents=texts),
                 max_retries=self._max_retries,

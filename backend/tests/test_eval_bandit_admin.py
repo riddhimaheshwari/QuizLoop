@@ -167,12 +167,14 @@ def test_admin_routes_reject_missing_and_invalid_tokens(tmp_path, monkeypatch):
 
 def test_label_queue_hides_pipeline_and_filter_results(tmp_path, monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "tok-123")
+    import app.eval.routes as routes_mod
     import app.eval.sample as sample_mod
 
     class FakeSettings:
         data_dir = tmp_path
 
     monkeypatch.setattr(sample_mod, "get_settings", lambda: FakeSettings())
+    monkeypatch.setattr(routes_mod, "get_settings", lambda: FakeSettings())
 
     eng, db = _make_db(tmp_path)
     try:
@@ -205,6 +207,16 @@ def test_label_queue_hides_pipeline_and_filter_results(tmp_path, monkeypatch):
         item = resp.json()["items"][0]
         for forbidden in ("pipeline_version", "filter_results", "status", "rejection_filter"):
             assert forbidden not in item
+
+        batches_resp = client.get("/api/admin/label/batches", headers={"X-Admin-Token": "tok-123"})
+        assert batches_resp.status_code == 200
+        b_list = batches_resp.json()
+        assert len(b_list) == 1
+        assert b_list[0]["batch_id"] == batch.id
+        assert b_list[0]["question_count"] == 1
+        assert b_list[0]["saved_samples"] == [{"sample_size": 10, "seed": 1, "count": 1}]
+        assert "pipeline_version" not in b_list[0]
+        assert "enabled_filters" not in b_list[0]
     finally:
         app.dependency_overrides.clear()
         db.close()
