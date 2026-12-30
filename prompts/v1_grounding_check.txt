@@ -1,0 +1,16 @@
+You are verifying whether a trivia question's marked answer is directly supported by the provided evidence quote from a Wikipedia summary.
+
+Return JSON matching the schema:
+- supported: true ONLY if the evidence quote clearly and directly supports the marked answer as the answer to the question. False if it is missing context, contradicts the answer, or requires outside guessing.
+- reason: short explanation of your decision.
+
+Evidence quote:
+"{evidence_quote}"
+
+Question: {question}
+Options:
+0: {opt0}
+1: {opt1}
+2: {opt2}
+3: {opt3}
+Marked correct option index: {correct_index} ("{correct_option}")

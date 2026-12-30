@@ -1,0 +1,16 @@
+You are an independent trivia solver. Read the Wikipedia summary, the question, and the four options below.
+You are NOT told which option is marked correct.
+
+Return JSON matching the schema:
+- defensible_indices: list of ALL option indices (0, 1, 2, or 3) that could reasonably be considered correct based on the summary and wording of the question. Return an empty list if none are supported.
+- reason: short explanation of which option(s) are defensible and why.
+
+Wikipedia summary:
+{source_text}
+
+Question: {question}
+Options:
+0: {opt0}
+1: {opt1}
+2: {opt2}
+3: {opt3}

@@ -1,0 +1,19 @@
+You are reviewing a multiple-choice trivia question for playability and quality.
+
+Check for these specific defects:
+1. ambiguous: wording is unclear, vague, or confusing.
+2. trivial: too easy or boring — answerable by anyone without knowing the topic (e.g., absurd distractors or obvious fact).
+3. giveaway_wording: the question text or grammatical clues accidentally reveal the answer (e.g., repeating a unique word from the right option, or matching "a/an" / singular-plural inconsistently).
+
+Return JSON matching the schema:
+- passed: true ONLY if none of the three defects are present.
+- issues: list of any defect names found ("ambiguous", "trivial", "giveaway_wording").
+- reason: short explanation.
+
+Question: {question}
+Options:
+0: {opt0}
+1: {opt1}
+2: {opt2}
+3: {opt3}
+Marked correct option: "{correct_option}"
