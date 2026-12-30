@@ -70,12 +70,16 @@ Open `http://localhost:5173`.
 .\.venv\Scripts\python.exe -m app.generation.cli --topic-set eval --purpose eval --questions-per-topic 4
 .\.venv\Scripts\python.exe -m app.generation.cli --topic-set dev --purpose dev --questions-per-topic 4
 
-# Phase 4: label a fixed-seed 100-question sample in the UI (Label tab), then generate report
+# Phase 4: draw fixed-seed 100-question sample from v0 eval BEFORE running filters, label in UI, then report
+.\.venv\Scripts\python.exe -m app.eval.sample --sample-size 100 --seed 42
 .\.venv\Scripts\python.exe -m app.eval.report --purpose eval
 
 # Phase 5: run modular filters v1-v4 (tune dedup threshold on dev ONLY, never on eval)
 .\.venv\Scripts\python.exe -m app.filters.cli run --batch-id <eval_batch_id> --dedup-threshold 0.88
 .\.venv\Scripts\python.exe -m app.eval.report --purpose eval
+
+# Phase 7: generate next bandit-weighted live round (minimum share per category) and filter it
+.\.venv\Scripts\python.exe -m app.bandit.next_round --total-questions 40 --min-share 0.08 --freeze
 
 # Optional: seed clearly marked DEMO data (is_demo=true, excluded from all reports)
 .\.venv\Scripts\python.exe -m app.bandit.seed_demo

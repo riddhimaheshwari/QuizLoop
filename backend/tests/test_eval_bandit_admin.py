@@ -167,10 +167,17 @@ def test_admin_routes_reject_missing_and_invalid_tokens(tmp_path, monkeypatch):
 
 def test_label_queue_hides_pipeline_and_filter_results(tmp_path, monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "tok-123")
+    import app.eval.sample as sample_mod
+
+    class FakeSettings:
+        data_dir = tmp_path
+
+    monkeypatch.setattr(sample_mod, "get_settings", lambda: FakeSettings())
+
     eng, db = _make_db(tmp_path)
     try:
         topic = Topic(title="T", category="other", source_text="Source text " * 20, source_url="https://example.com", status="accepted")
-        ver = PipelineVersion(name="v4_secret", prompt_hash="p", models={}, enabled_filters=["grounding"], settings={})
+        ver = PipelineVersion(name="v0_baseline", prompt_hash="p", models={}, enabled_filters=[], settings={})
         db.add_all([topic, ver])
         db.commit()
         batch = Batch(pipeline_version_id=ver.id, purpose="eval")

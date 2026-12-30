@@ -170,13 +170,139 @@ def _cumulative_filter_outcome(
     return "accepted", None
 
 
-def compute_all_reports(db: Session, *, purpose: str | None = "eval") -> list[dict[str, Any]]:
-    """Compute metrics for every pipeline version (excluding all is_demo=True rows)."""
+def _is_baseline_version(version: PipelineVersion) -> bool:
+    return not list(version.enabled_filters or [])
+
+
+def _build_report_entry(
+    *,
+    version_name: str,
+    enabled_filters: list[str],
+    source_rows: list[Any],
+    fr_by_q: dict[int, dict[str, FilterResult]],
+    calls_by_batch: dict[int, list[LLMCall]],
+    calls_by_q: dict[int, list[LLMCall]],
+) -> dict[str, Any]:
+    """Build metrics for one exact batch/version slice without reading overwritten v0 status."""
+    is_baseline = len(enabled_filters) == 0
+    q_items: list[dict[str, Any]] = []
+    batch_ids: set[int] = set()
+
+    for q, batch, label in source_rows:
+        batch_ids.add(batch.id)
+        if is_baseline:
+            # Baseline v0 treats EVERY generated question as accepted, even after filters
+            # have later overwritten q.status on the shared frozen pool.
+            status, rej_filter = "accepted", None
+        else:
+            status, rej_filter = _cumulative_filter_outcome(fr_by_q.get(q.id, {}), enabled_filters)
+
+        q_items.append(
+            {
+                "id": q.id,
+                "text": q.text,
+                "status": status,
+                "rejection_filter": rej_filter,
+                "verdict": label.verdict if label else None,
+                "failure_types": list(label.failure_types or []) if label else [],
+                "note": label.note if label else "",
+                "topic_title": q.topic.title if q.topic else "",
+                "source_url": q.topic.source_url if q.topic else "",
+            }
+        )
+
+    relevant_calls: list[LLMCall] = []
+    seen_call_ids: set[int] = set()
+    for bid in batch_ids:
+        for c in calls_by_batch.get(bid, []):
+            if c.purpose == "generate" or c.purpose in enabled_filters or (
+                c.purpose == "embed" and "dedup" in enabled_filters
+            ):
+                if c.id not in seen_call_ids:
+                    relevant_calls.append(c)
+                    seen_call_ids.add(c.id)
+    for q_item in q_items:
+        for c in calls_by_q.get(q_item["id"], []):
+            if c.purpose in enabled_filters or (
+                c.purpose == "embed" and "dedup" in enabled_filters
+            ):
+                if c.id not in seen_call_ids:
+                    relevant_calls.append(c)
+                    seen_call_ids.add(c.id)
+
+    total_latency = sum(c.latency_ms for c in relevant_calls)
+    has_complete_cost = bool(relevant_calls) and all(c.estimated_cost_usd is not None for c in relevant_calls)
+    total_cost = (
+        sum(c.estimated_cost_usd for c in relevant_calls if c.estimated_cost_usd is not None)
+        if has_complete_cost
+        else None
+    )
+
+    return compute_version_metrics(
+        version_name=version_name,
+        enabled_filters=enabled_filters,
+        questions=q_items,
+        total_cost_usd=total_cost,
+        total_latency_ms=total_latency,
+        has_complete_cost=has_complete_cost,
+    )
+
+
+def find_baseline_eval_batch(
+    db: Session,
+    *,
+    baseline_batch_id: int | None = None,
+) -> Batch | None:
+    """Return the single frozen baseline v0 eval batch used for ablation & labelling."""
+    if baseline_batch_id is not None:
+        batch = db.get(Batch, baseline_batch_id)
+        if batch is None or batch.purpose != "eval":
+            return None
+        ver = db.get(PipelineVersion, batch.pipeline_version_id)
+        if ver is None or not _is_baseline_version(ver):
+            return None
+        return batch
+
+    candidates = list(
+        db.scalars(
+            select(Batch)
+            .join(PipelineVersion, Batch.pipeline_version_id == PipelineVersion.id)
+            .where(Batch.purpose == "eval")
+            .order_by(Batch.id.asc())
+        ).all()
+    )
+    for batch in candidates:
+        ver = db.get(PipelineVersion, batch.pipeline_version_id)
+        if ver is None or not _is_baseline_version(ver):
+            continue
+        has_real_q = db.scalar(
+            select(Question.id).where(Question.batch_id == batch.id, Question.is_demo.is_(False))
+        )
+        if has_real_q is not None:
+            return batch
+    return None
+
+
+def compute_all_reports(
+    db: Session,
+    *,
+    purpose: str | None = "eval",
+    baseline_batch_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Compute metrics for every pipeline version (excluding all is_demo=True rows).
+
+    Guarantees:
+    1. Baseline v0 always treats every generated question as accepted (never reads q.status).
+    2. For eval, v0 and cumulative v1-v4 ablations are computed strictly from the SINGLE
+       earliest baseline v0 eval batch (or `baseline_batch_id`).
+    3. Any later fresh eval batch is reported as its own separate row and never mixed into
+       the baseline or cumulative ablation numbers.
+    """
     versions = list(db.scalars(select(PipelineVersion).order_by(PipelineVersion.id.asc())).all())
     if not versions:
         return []
+    versions_by_id = {v.id: v for v in versions}
 
-    # Load non-demo questions (optionally restricted to eval purpose).
     q_stmt = (
         select(Question, Batch, Label)
         .join(Batch, Question.batch_id == Batch.id)
@@ -190,13 +316,15 @@ def compute_all_reports(db: Session, *, purpose: str | None = "eval") -> list[di
     if not rows:
         return []
 
-    # Load all filter results once.
+    rows_by_batch: dict[int, list[Any]] = {}
+    for row in rows:
+        rows_by_batch.setdefault(row[1].id, []).append(row)
+
     all_fr = list(db.scalars(select(FilterResult)).all())
     fr_by_q: dict[int, dict[str, FilterResult]] = {}
     for fr in all_fr:
         fr_by_q.setdefault(fr.question_id, {})[fr.filter_name] = fr
 
-    # Load LLM calls for cost/latency aggregation.
     calls = list(db.scalars(select(LLMCall)).all())
     calls_by_batch: dict[int, list[LLMCall]] = {}
     calls_by_q: dict[int, list[LLMCall]] = {}
@@ -206,75 +334,66 @@ def compute_all_reports(db: Session, *, purpose: str | None = "eval") -> list[di
         if c.question_id is not None:
             calls_by_q.setdefault(c.question_id, []).append(c)
 
-    # Check if there is a frozen baseline pool (v0_baseline) to replay cumulative filter versions on.
     results: list[dict[str, Any]] = []
-    for version in versions:
-        direct_rows = [r for r in rows if r[1].pipeline_version_id == version.id]
-        if direct_rows:
-            source_rows = direct_rows
-            replay_mode = False
-        elif version.enabled_filters:
-            # Cumulative ablation replayed over the non-demo baseline eval pool.
-            source_rows = [r for r in rows if r[1].pipeline_version_id == versions[0].id]
-            replay_mode = True
-        else:
-            continue
+    handled_batch_ids: set[int] = set()
 
-        q_items: list[dict[str, Any]] = []
-        batch_ids: set[int] = set()
-        for q, batch, label in source_rows:
-            batch_ids.add(batch.id)
-            if replay_mode or version.enabled_filters:
-                status, rej_filter = _cumulative_filter_outcome(
-                    fr_by_q.get(q.id, {}), version.enabled_filters
+    if purpose in ("eval", None):
+        baseline_batch = find_baseline_eval_batch(db, baseline_batch_id=baseline_batch_id)
+        if baseline_batch is not None and baseline_batch.id in rows_by_batch:
+            baseline_rows = rows_by_batch[baseline_batch.id]
+            baseline_version = versions_by_id[baseline_batch.pipeline_version_id]
+            handled_batch_ids.add(baseline_batch.id)
+
+            # 1) Baseline v0 row — ALWAYS from the single baseline_batch, ALWAYS all accepted.
+            results.append(
+                _build_report_entry(
+                    version_name=baseline_version.name,
+                    enabled_filters=[],
+                    source_rows=baseline_rows,
+                    fr_by_q=fr_by_q,
+                    calls_by_batch=calls_by_batch,
+                    calls_by_q=calls_by_q,
                 )
-            else:
-                status, rej_filter = q.status, q.rejection_filter
-            q_items.append(
-                {
-                    "id": q.id,
-                    "text": q.text,
-                    "status": status,
-                    "rejection_filter": rej_filter,
-                    "verdict": label.verdict if label else None,
-                    "failure_types": list(label.failure_types or []) if label else [],
-                    "note": label.note if label else "",
-                    "topic_title": q.topic.title if q.topic else "",
-                    "source_url": q.topic.source_url if q.topic else "",
-                }
             )
 
-        relevant_calls: list[LLMCall] = []
-        seen_call_ids: set[int] = set()
-        for bid in batch_ids:
-            for c in calls_by_batch.get(bid, []):
-                if c.purpose == "generate" or c.purpose in version.enabled_filters or (
-                    c.purpose == "embed" and "dedup" in version.enabled_filters
-                ):
-                    if c.id not in seen_call_ids:
-                        relevant_calls.append(c)
-                        seen_call_ids.add(c.id)
-        for q_item in q_items:
-            for c in calls_by_q.get(q_item["id"], []):
-                if c.purpose in version.enabled_filters or (
-                    c.purpose == "embed" and "dedup" in version.enabled_filters
-                ):
-                    if c.id not in seen_call_ids:
-                        relevant_calls.append(c)
-                        seen_call_ids.add(c.id)
+            # 2) Cumulative v1-v4 rows replayed on the exact same frozen baseline_batch.
+            for ver in versions:
+                if ver.id == baseline_version.id or _is_baseline_version(ver):
+                    continue
+                if ver.name == "demo_seed":
+                    continue
+                results.append(
+                    _build_report_entry(
+                        version_name=ver.name,
+                        enabled_filters=list(ver.enabled_filters or []),
+                        source_rows=baseline_rows,
+                        fr_by_q=fr_by_q,
+                        calls_by_batch=calls_by_batch,
+                        calls_by_q=calls_by_q,
+                    )
+                )
 
-        total_latency = sum(c.latency_ms for c in relevant_calls)
-        has_complete_cost = bool(relevant_calls) and all(c.estimated_cost_usd is not None for c in relevant_calls)
-        total_cost = sum(c.estimated_cost_usd for c in relevant_calls if c.estimated_cost_usd is not None) if has_complete_cost else None
-
+    # 3) Any other batch (e.g. a later fresh eval confirmation batch, or dev/live batches)
+    # gets its own separate row and NEVER mixes into baseline v0 or cumulative ablations.
+    for bid in sorted(rows_by_batch.keys()):
+        if bid in handled_batch_ids:
+            continue
+        batch_rows = rows_by_batch[bid]
+        batch_obj = batch_rows[0][1]
+        ver = versions_by_id.get(batch_obj.pipeline_version_id)
+        if ver is None or ver.name == "demo_seed":
+            continue
+        entry_name = f"{ver.name} [batch #{bid}]"
+        if batch_obj.label:
+            entry_name = f"{ver.name} [batch #{bid}: {batch_obj.label}]"
         results.append(
-            compute_version_metrics(
-                version_name=version.name,
-                enabled_filters=list(version.enabled_filters or []),
-                questions=q_items,
-                total_cost_usd=total_cost,
-                total_latency_ms=total_latency,
-                has_complete_cost=has_complete_cost,
+            _build_report_entry(
+                version_name=entry_name,
+                enabled_filters=list(ver.enabled_filters or []),
+                source_rows=batch_rows,
+                fr_by_q=fr_by_q,
+                calls_by_batch=calls_by_batch,
+                calls_by_q=calls_by_q,
             )
         )
 

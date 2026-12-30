@@ -1,6 +1,3 @@
-import json
-from pathlib import Path
-import random
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,10 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.admin import require_admin
-from app.config import get_settings
 from app.db import get_db
-from app.eval.metrics import FAILURE_TYPES, compute_all_reports, draw_fixed_sample
-from app.models import Batch, Label, Question, Topic, utc_now
+from app.eval.metrics import FAILURE_TYPES, compute_all_reports
+from app.eval.sample import draw_and_save_label_sample
+from app.models import Label, Question, Topic, utc_now
 
 router = APIRouter(prefix="/api/admin/label", tags=["labelling"], dependencies=[Depends(require_admin)])
 
@@ -50,39 +47,6 @@ class LabelSubmitRequest(BaseModel):
     note: str | None = None
 
 
-def _sample_cache_path(batch_id: int | None, sample_size: int, seed: int) -> Path:
-    suffix = f"batch_{batch_id}" if batch_id is not None else "all"
-    return get_settings().data_dir / f"label_sample_{suffix}_n{sample_size}_s{seed}.json"
-
-
-def _load_or_create_sample(
-    db: Session,
-    *,
-    batch_id: int | None,
-    sample_size: int,
-    seed: int,
-) -> list[int]:
-    cache_path = _sample_cache_path(batch_id, sample_size, seed)
-    if cache_path.exists():
-        try:
-            ids = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(ids, list) and all(isinstance(i, int) for i in ids):
-                return ids
-        except (json.JSONDecodeError, OSError):
-            pass
-
-    stmt = select(Question.id).join(Batch, Question.batch_id == Batch.id).where(Question.is_demo.is_(False))
-    if batch_id is not None:
-        stmt = stmt.where(Question.batch_id == batch_id)
-    all_ids = list(db.scalars(stmt).all())
-    sampled = draw_fixed_sample(all_ids, sample_size=sample_size, seed=seed)
-    # Shuffle presentation order deterministically so versions are mixed cleanly.
-    random.Random(seed + 1).shuffle(sampled)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(sampled), encoding="utf-8")
-    return sampled
-
-
 @router.get("/queue", response_model=LabelQueueResponse)
 def get_label_queue(
     batch_id: int | None = Query(default=None),
@@ -90,7 +54,22 @@ def get_label_queue(
     seed: int = Query(default=42),
     db: Session = Depends(get_db),
 ) -> LabelQueueResponse:
-    sampled_ids = _load_or_create_sample(db, batch_id=batch_id, sample_size=sample_size, seed=seed)
+    try:
+        _batch, sampled_ids, _path = draw_and_save_label_sample(
+            db, batch_id=batch_id, sample_size=sample_size, seed=seed
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "No non-demo baseline v0 eval batch found" in msg:
+            return LabelQueueResponse(
+                total_in_queue=0,
+                labelled_count=0,
+                remaining_count=0,
+                failure_types_allowed=FAILURE_TYPES,
+                items=[],
+            )
+        raise HTTPException(status_code=400, detail=msg) from exc
+
     if not sampled_ids:
         return LabelQueueResponse(
             total_in_queue=0,

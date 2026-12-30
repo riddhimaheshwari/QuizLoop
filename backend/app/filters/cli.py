@@ -12,10 +12,11 @@ import json
 
 from app.config import get_settings
 from app.db import SessionLocal, init_db
+from app.eval.sample import has_saved_label_sample
 from app.filters.dedup import DEFAULT_DEDUP_THRESHOLD
 from app.filters.pipeline import ALL_FILTERS, ensure_cumulative_pipeline_versions, run_filters_on_batch
 from app.llm import GeminiLLMClient
-from app.models import Batch
+from app.models import Batch, PipelineVersion
 
 
 def main() -> None:
@@ -48,6 +49,14 @@ def main() -> None:
         if batch is None:
             raise ValueError(f"Batch {args.batch_id} not found.")
         if batch.purpose == "eval":
+            ver = db.get(PipelineVersion, batch.pipeline_version_id)
+            if ver is not None and not list(ver.enabled_filters or []):
+                if not has_saved_label_sample(batch.id):
+                    raise ValueError(
+                        f"Refusing to run filters on baseline v0 eval batch #{batch.id} before "
+                        "its labelling sample is drawn and saved. Run first:\n"
+                        f"  python -m app.eval.sample --batch-id {batch.id} --sample-size 100 --seed 42"
+                    )
             ensure_cumulative_pipeline_versions(
                 db,
                 generation_model=settings.generation_model or "unknown",
