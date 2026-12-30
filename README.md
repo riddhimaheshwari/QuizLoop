@@ -1,60 +1,107 @@
 # QuizLoop
 
-A self-improving trivia engine that discovers trending Wikipedia topics, generates multiple-choice questions with Gemini, filters bad questions through modular checks, serves accepted questions in a mobile-first swipe feed, and uses player behavior (Thompson sampling) to pick future topic categories.
+A self-improving trivia engine that discovers trending Wikipedia topics, generates multiple-choice questions with Gemini, filters bad ones through modular checks, serves accepted questions in a mobile-first swipe feed, and uses anonymous player behavior (Beta-Bernoulli Thompson sampling) to choose future topic categories.
 
-> **Status:** Under active development (Phase 1: Project skeleton). Real results sections below are intentionally blank until real runs produce them.
+> **Status:** All code, prompts, filters, UI, reports, and tests are implemented. Real results tables below are intentionally blank until you add your `.env` keys, choose Gemini models, run generation/filtering, and label the evaluation sample yourself.
 
 ## Problem
 
-LLM-generated trivia questions often suffer from hallucinated facts, weak distractors, multiple defensible answers, duplicates, or awkward wording. QuizLoop measures where raw generation fails, tests each quality filter step-by-step on frozen data, and evaluates whether a bandit topic selector improves player engagement over random selection.
+LLM-generated trivia questions often suffer from hallucinated claims, multiple defensible answers, near-duplicates, ambiguity, or giveaway wording. QuizLoop measures where raw generation fails, evaluates each quality filter cumulatively on frozen data, and tests whether a contextual-free bandit improves player answer rate over random topic selection.
 
 ## Live Link
 
-_Not deployed yet._
+_Not deployed yet. See [docs/deploy.md](docs/deploy.md) for HTTPS + persistent SQLite setup._
 
 ## Architecture
 
-_Diagram will be added once the full pipeline and feed are implemented._
+```mermaid
+flowchart LR
+    W["Wikimedia Pageviews + Wikipedia Summaries"] --> T["Topics Filter + Snapshot (SQLite)"]
+    T --> G["v0 Generator (Gemini + Pydantic + Shuffle)"]
+    G --> F["Modular Filters: v1 Grounding -> v2 Blind Solver -> v3 Dedup -> v4 Quality"]
+    F --> L["Blind Human Labelling UI + MD/CSV Report"]
+    F --> S["Frozen Live Round"]
+    S --> P["Mobile Swipe Feed (Anonymous Sessions)"]
+    P --> B["Thompson Sampling (bandit arm only)"]
+    B --> S
+    P --> D["Admin Dashboard (round x arm metrics)"]
+```
 
 ## Setup
 
 ### Prerequisites
-- Python 3.13
-- Node.js & npm
-- A Gemini API key (see `.env.example`)
+- Python 3.13 (`backend/.venv`)
+- Node.js & npm (`frontend/`)
+- A Gemini API key from Google AI Studio (https://aistudio.google.com/apikey)
 
-### Backend
+### 1. Environment Variables
+Copy `.env.example` to `.env` in the repo root and fill in:
+- `GEMINI_API_KEY` (never commit `.env`!)
+- `CONTACT_EMAIL` (sent in Wikimedia `User-Agent` header)
+- `ADMIN_TOKEN` (long random string protecting `/api/admin/*`)
+- Leave `GENERATION_MODEL`, `SOLVER_MODEL`, and `EMBEDDING_MODEL` blank until you inspect available models with your key:
+
 ```powershell
 cd backend
-py -3.13 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+.\.venv\Scripts\python.exe -m app.generation.list_models
 ```
 
-### Frontend
+Pick exact model IDs (no `latest` aliases), preferring a `SOLVER_MODEL` different from `GENERATION_MODEL`.
+
+### 2. Run Backend & Frontend
 ```powershell
+# Terminal 1 (backend)
+cd backend
+.\.venv\Scripts\uvicorn.exe app.main:app --reload
+
+# Terminal 2 (frontend)
 cd frontend
-npm.cmd install
 npm.cmd run dev
 ```
+Open `http://localhost:5173`.
 
-### Environment Variables
-Copy `.env.example` to `.env` in the repo root and fill in the values. Never commit `.env`.
+### 3. Run Pipeline Commands (from `backend/`)
+```powershell
+# Phase 2: fetch trending topics and freeze non-overlapping eval (50) & dev (20) sets
+.\.venv\Scripts\python.exe -m app.topics.cli fetch --limit 150
+.\.venv\Scripts\python.exe -m app.topics.cli assign-sets --eval-count 50 --dev-count 20 --seed 42
 
-### Tests
+# Phase 3: generate baseline v0 questions (50 x 4 = 200 eval, 20 x 4 = 80 dev)
+.\.venv\Scripts\python.exe -m app.generation.cli --topic-set eval --purpose eval --questions-per-topic 4
+.\.venv\Scripts\python.exe -m app.generation.cli --topic-set dev --purpose dev --questions-per-topic 4
+
+# Phase 4: label a fixed-seed 100-question sample in the UI (Label tab), then generate report
+.\.venv\Scripts\python.exe -m app.eval.report --purpose eval
+
+# Phase 5: run modular filters v1-v4 (tune dedup threshold on dev ONLY, never on eval)
+.\.venv\Scripts\python.exe -m app.filters.cli run --batch-id <eval_batch_id> --dedup-threshold 0.88
+.\.venv\Scripts\python.exe -m app.eval.report --purpose eval
+
+# Optional: seed clearly marked DEMO data (is_demo=true, excluded from all reports)
+.\.venv\Scripts\python.exe -m app.bandit.seed_demo
+```
+
+### 4. Tests
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pytest -v
 ```
+Tests mock all LLM/HTTP calls and never touch real APIs.
 
 ## How Each Filter Works
 
-_To be completed in Phase 5._
+- **v1 Grounding (`prompts/v1_grounding_check.txt`):** Normalizes whitespace and verifies `evidence_quote` appears verbatim inside the frozen Wikipedia `source_text`, then asks the solver LLM whether that quote directly supports the marked answer.
+- **v2 Blind Solver (`prompts/v2_blind_solver.txt`):** Shows the source, question, and four options **without** the marked answer. Rejects unless exactly one option is defensible and it matches `correct_index`.
+- **v3 Deduplication (`app/filters/dedup.py`):** Embeds `question + correct_answer` with `EMBEDDING_MODEL` and rejects near-duplicates above a configurable cosine similarity threshold (tuned on `dev` only).
+- **v4 Quality (`prompts/v4_quality_rubric.txt`):** Rubric check rejecting ambiguous, trivial, or giveaway-worded questions.
 
 ## Evaluation Method
 
-_To be completed in Phase 4._
+- Separate frozen topic sets: `eval` (50 topics × 4 = 200) and `dev` (20 topics × 4 = 80) with zero overlap.
+- Random fixed-seed sample of 100 baseline questions drawn before any filter runs.
+- Blind labelling UI hides pipeline version, filter results, and question status. Editable guide: [docs/labelling_guide.md](docs/labelling_guide.md).
+- `unsure` verdicts are excluded from error rates and reported separately.
+- Reports (`reports/eval_report.md` and `reports/eval_report.csv`) exclude all `is_demo = true` rows and compute 95% Wilson confidence intervals, per-failure-type rates, rejection rate, false rejection rate, filter precision/recall, cost/latency per accepted question, and up to 10 leaked failures.
 
 ## Results (Before and After)
 
@@ -76,4 +123,6 @@ _Pending error analysis._
 
 ## Limitations and Next Steps
 
-_Pending completion._
+- In-memory rate limiter assumes a single backend process.
+- SQLite is well-suited for low-to-moderate traffic with persistent volume + scheduled backups (`scripts/backup_sqlite.py`).
+- Next steps: run real evaluation, publish before/after numbers, run live player rounds, and compare bandit vs random arms only when sample sizes support a claim.
