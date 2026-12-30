@@ -4,6 +4,8 @@ Examples:
     python -m app.topics.cli fetch --limit 150
     python -m app.topics.cli fetch --limit 150 --use-llm
     python -m app.topics.cli assign-sets --eval-count 50 --dev-count 20 --seed 42
+    python -m app.topics.cli assign-live --seed 42
+    python -m app.topics.cli assign-live --count 30 --seed 42
 """
 
 import argparse
@@ -13,7 +15,7 @@ from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.llm import GeminiLLMClient
 from app.topics.fetcher import WikimediaFetcher
-from app.topics.service import assign_topic_sets, ingest_topics
+from app.topics.service import assign_live_topics, assign_topic_sets, ingest_topics
 
 
 def main() -> None:
@@ -24,10 +26,15 @@ def main() -> None:
     p_fetch.add_argument("--limit", type=int, default=150)
     p_fetch.add_argument("--use-llm", action="store_true", help="Run cached Gemini safety/category triage")
 
-    p_assign = sub.add_parser("assign-sets", help="Freeze non-overlapping eval and dev topic sets")
+    p_assign = sub.add_parser("assign-sets", help="Freeze non-overlapping eval, dev, and optional live topic sets")
     p_assign.add_argument("--eval-count", type=int, default=50)
     p_assign.add_argument("--dev-count", type=int, default=20)
+    p_assign.add_argument("--live-count", type=int, default=0)
     p_assign.add_argument("--seed", type=int, default=42)
+
+    p_live = sub.add_parser("assign-live", help="Assign accepted unassigned topics to topic_set='live' (never overlaps eval/dev)")
+    p_live.add_argument("--count", type=int, default=None, help="Max topics to assign (default: all unassigned accepted)")
+    p_live.add_argument("--seed", type=int, default=42)
 
     args = parser.parse_args()
     init_db()
@@ -56,6 +63,14 @@ def main() -> None:
                 db,
                 eval_count=args.eval_count,
                 dev_count=args.dev_count,
+                live_count=args.live_count,
+                seed=args.seed,
+            )
+            print(json.dumps(result, indent=2))
+        elif args.command == "assign-live":
+            result = assign_live_topics(
+                db,
+                count=args.count,
                 seed=args.seed,
             )
             print(json.dumps(result, indent=2))

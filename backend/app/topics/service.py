@@ -222,14 +222,16 @@ def assign_topic_sets(
     *,
     eval_count: int = 50,
     dev_count: int = 20,
+    live_count: int = 0,
     seed: int = 42,
 ) -> dict[str, int]:
-    """Assign accepted, unassigned topics to frozen `eval` and `dev` sets with zero overlap."""
+    """Assign accepted, unassigned topics to frozen `eval`, `dev`, and optional `live` sets with zero overlap."""
     all_topics = list(db.scalars(select(Topic).order_by(Topic.id)).all())
     accepted = [t for t in all_topics if effective_topic_status(t) == "accepted"]
 
     current_eval = [t for t in accepted if t.topic_set == "eval"]
     current_dev = [t for t in accepted if t.topic_set == "dev"]
+    current_live = [t for t in accepted if t.topic_set == "live"]
     pool = [t for t in accepted if t.topic_set is None]
 
     rng = random.Random(seed)
@@ -237,6 +239,7 @@ def assign_topic_sets(
 
     need_eval = max(0, eval_count - len(current_eval))
     need_dev = max(0, dev_count - len(current_dev))
+    need_live = max(0, live_count - len(current_live))
 
     for topic in pool[:need_eval]:
         topic.topic_set = "eval"
@@ -247,9 +250,44 @@ def assign_topic_sets(
         topic.topic_set = "dev"
         current_dev.append(topic)
 
+    remaining_after_dev = remaining[need_dev:]
+    for topic in remaining_after_dev[:need_live]:
+        topic.topic_set = "live"
+        current_live.append(topic)
+
     db.commit()
     return {
         "eval_total": len(current_eval),
         "dev_total": len(current_dev),
-        "remaining_unassigned": max(0, len(remaining) - need_dev),
+        "live_total": len(current_live),
+        "remaining_unassigned": max(0, len(remaining_after_dev) - need_live),
+    }
+
+
+def assign_live_topics(
+    db: Session,
+    *,
+    count: int | None = None,
+    seed: int = 42,
+) -> dict[str, int]:
+    """Assign accepted, unassigned topics to `topic_set='live'`. Never touches eval or dev."""
+    all_topics = list(db.scalars(select(Topic).order_by(Topic.id)).all())
+    accepted = [t for t in all_topics if effective_topic_status(t) == "accepted"]
+
+    current_live = [t for t in accepted if t.topic_set == "live"]
+    pool = [t for t in accepted if t.topic_set is None]
+
+    rng = random.Random(seed)
+    rng.shuffle(pool)
+
+    chosen = pool if count is None else pool[: max(0, count)]
+    for topic in chosen:
+        topic.topic_set = "live"
+        current_live.append(topic)
+
+    db.commit()
+    return {
+        "newly_assigned_live": len(chosen),
+        "live_total": len(current_live),
+        "remaining_unassigned": max(0, len(pool) - len(chosen)),
     }

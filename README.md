@@ -78,8 +78,21 @@ Open `http://localhost:5173`.
 .\.venv\Scripts\python.exe -m app.filters.cli run --batch-id <eval_batch_id> --dedup-threshold 0.88
 .\.venv\Scripts\python.exe -m app.eval.report --purpose eval
 
-# Phase 7: generate next bandit-weighted live round (minimum share per category) and filter it
+# Phase 7 — Round 1 live setup (assigns ONLY unassigned accepted topics; never overlaps eval/dev)
+.\.venv\Scripts\python.exe -m app.topics.cli fetch --limit 150
+.\.venv\Scripts\python.exe -m app.topics.cli assign-live --seed 42
 .\.venv\Scripts\python.exe -m app.bandit.next_round --total-questions 40 --min-share 0.08 --freeze
+
+# Phase 7 — Later live rounds (re-fetch fresh topics, assign to live, generate bandit-weighted round)
+.\.venv\Scripts\python.exe -m app.topics.cli fetch --limit 150
+.\.venv\Scripts\python.exe -m app.topics.cli assign-live --seed 43
+.\.venv\Scripts\python.exe -m app.bandit.next_round --total-questions 40 --min-share 0.08 --freeze
+
+# Optional fresh eval confirmation batch (draw its OWN sample before running filters!)
+.\.venv\Scripts\python.exe -m app.generation.cli --topic-set eval --purpose eval --questions-per-topic 4 --label "fresh confirm"
+.\.venv\Scripts\python.exe -m app.eval.sample --batch-id <fresh_batch_id> --sample-size 100 --seed 99
+.\.venv\Scripts\python.exe -m app.filters.cli run --batch-id <fresh_batch_id> --dedup-threshold 0.88
+.\.venv\Scripts\python.exe -m app.eval.report --purpose eval
 
 # Optional: seed clearly marked DEMO data (is_demo=true, excluded from all reports)
 .\.venv\Scripts\python.exe -m app.bandit.seed_demo

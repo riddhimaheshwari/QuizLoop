@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from app.admin import require_admin
 from app.db import get_db
 from app.models import Topic
-from app.topics.service import assign_topic_sets, effective_topic_status, override_topic_status
+from app.topics.service import (
+    assign_live_topics,
+    assign_topic_sets,
+    effective_topic_status,
+    override_topic_status,
+)
 
 router = APIRouter(prefix="/api/admin/topics", tags=["topics"], dependencies=[Depends(require_admin)])
 
@@ -40,6 +45,12 @@ class OverrideRequest(BaseModel):
 class AssignSetsRequest(BaseModel):
     eval_count: int = 50
     dev_count: int = 20
+    live_count: int = 0
+    seed: int = 42
+
+
+class AssignLiveRequest(BaseModel):
+    count: int | None = None
     seed: int = 42
 
 
@@ -100,5 +111,18 @@ def assign_sets(
         db,
         eval_count=payload.eval_count,
         dev_count=payload.dev_count,
+        live_count=payload.live_count,
+        seed=payload.seed,
+    )
+
+
+@router.post("/assign-live")
+def assign_live(
+    payload: AssignLiveRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    return assign_live_topics(
+        db,
+        count=payload.count,
         seed=payload.seed,
     )

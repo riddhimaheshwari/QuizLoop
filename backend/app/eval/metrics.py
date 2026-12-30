@@ -374,7 +374,8 @@ def compute_all_reports(
                 )
 
     # 3) Any other batch (e.g. a later fresh eval confirmation batch, or dev/live batches)
-    # gets its own separate row and NEVER mixes into baseline v0 or cumulative ablations.
+    # gets its own separate row(s) and NEVER mixes into baseline v0 or cumulative ablations.
+    canonical_filter_order = ["grounding", "blind_solver", "dedup", "quality"]
     for bid in sorted(rows_by_batch.keys()):
         if bid in handled_batch_ids:
             continue
@@ -383,18 +384,54 @@ def compute_all_reports(
         ver = versions_by_id.get(batch_obj.pipeline_version_id)
         if ver is None or ver.name == "demo_seed":
             continue
-        entry_name = f"{ver.name} [batch #{bid}]"
+        base_name = f"{ver.name} [batch #{bid}]"
         if batch_obj.label:
-            entry_name = f"{ver.name} [batch #{bid}: {batch_obj.label}]"
-        results.append(
-            _build_report_entry(
-                version_name=entry_name,
-                enabled_filters=list(ver.enabled_filters or []),
-                source_rows=batch_rows,
-                fr_by_q=fr_by_q,
-                calls_by_batch=calls_by_batch,
-                calls_by_q=calls_by_q,
-            )
+            base_name = f"{ver.name} [batch #{bid}: {batch_obj.label}]"
+
+        # Detect which filters actually ran on this batch (via stored FilterResult rows).
+        present_filters_set: set[str] = set()
+        for q, _b, _lbl in batch_rows:
+            present_filters_set.update(fr_by_q.get(q.id, {}).keys())
+        applied_filters = [f for f in canonical_filter_order if f in present_filters_set] + sorted(
+            f for f in present_filters_set if f not in canonical_filter_order
         )
+
+        configured_filters = list(ver.enabled_filters or [])
+
+        # Always report the unfiltered view for baseline-stored fresh eval batches
+        # (and emit the filtered view too whenever filters have run on that batch).
+        if not configured_filters:
+            results.append(
+                _build_report_entry(
+                    version_name=f"{base_name} (unfiltered)" if applied_filters else base_name,
+                    enabled_filters=[],
+                    source_rows=batch_rows,
+                    fr_by_q=fr_by_q,
+                    calls_by_batch=calls_by_batch,
+                    calls_by_q=calls_by_q,
+                )
+            )
+            if applied_filters:
+                results.append(
+                    _build_report_entry(
+                        version_name=f"{base_name} (filtered)",
+                        enabled_filters=applied_filters,
+                        source_rows=batch_rows,
+                        fr_by_q=fr_by_q,
+                        calls_by_batch=calls_by_batch,
+                        calls_by_q=calls_by_q,
+                    )
+                )
+        else:
+            results.append(
+                _build_report_entry(
+                    version_name=base_name,
+                    enabled_filters=configured_filters,
+                    source_rows=batch_rows,
+                    fr_by_q=fr_by_q,
+                    calls_by_batch=calls_by_batch,
+                    calls_by_q=calls_by_q,
+                )
+            )
 
     return results
