@@ -1,0 +1,18 @@
+You are screening trending Wikipedia articles for a family-friendly general-knowledge trivia game.
+
+Read the title, short description, and summary below. Return JSON matching the schema:
+- safe: true if suitable for general trivia, false if it falls under any exclusion rule.
+- rejection_reason: short reason if safe is false, otherwise empty string.
+- category: exactly one of: sport, film_and_tv, music, science_and_tech, history, geography, other.
+
+Exclude topics involving:
+- adult or sexually explicit content
+- violent tragedies, massacres, disasters with mass casualties, or gore
+- recent deaths (a person who died recently or whose death is the main reason they are trending)
+- crime accusations, ongoing criminal trials, or graphic crimes
+- divisive contemporary political or religious controversies
+
+Title: {title}
+Short description: {short_description}
+Summary:
+{source_text}
