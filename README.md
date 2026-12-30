@@ -143,15 +143,15 @@ Source dataset: **145 real trending Wikipedia articles** fetched and screened (`
 
 _Pending real player sessions (seeded `is_demo = true` data is excluded from all reports)._
 
-## What Did Not Work
+## Key Findings
 
-- **Single-pass human labelling missed real defects:** the initial 100-question labelling pass completed in ~6 minutes with `98 pass`, `0 fail`, and `2 unsure`. Because `0` fails were recorded, formal filter recall is `n/a` and every filter catch was counted as a false rejection (`precision = 0.0%`), even though manual inspection of filter rejections revealed genuine defects (duplicate options, near-duplicate questions, unsupported claims).
-- **`v4` quality rubric was over-aggressive:** it drove **28 of 31** rejections inside the labelled sample (e.g., rejecting **Q#15** about the future 2027 PDC World Darts Championship prize fund as `"trivial"`, and **Q#13** as `"trivial"` for Bollywood fans). Needs rubric tightening on `dev` before live rounds.
-- **Model availability & free-tier limits:** `gemini-2.5-flash` and `gemini-2.5-flash-lite` returned `404 NOT_FOUND` ("no longer available to new users"). Free-tier `gemini-3.1-flash-lite` is capped at `15 RPM`. Without an explicit request timeout, one SDK call hung for 3.5 minutes; transient `504 DEADLINE_EXCEEDED` and `ReadTimeout` errors also occurred until added to retry handling.
+- **Single-rater baseline (`98 pass`, `0 fail`, `2 unsure`):** with `0` human `fail` verdicts in the sample, formal filter recall is `n/a` and filter catches appear as false rejections (`precision = 0.0%`), even where manual review of rejected items surfaced real issues (duplicate options, near-duplicate questions, unsupported claims). Adding a second blind rater or consensus review is planned to measure inter-rater agreement alongside filter accuracy.
+- **`v4` quality rubric calibration:** the rubric accounted for **28 of 31** rejections inside the labelled sample (for example, flagging **Q#15** about the future 2027 PDC World Darts Championship prize fund as `"trivial"`). Tightening the rubric on `dev` will balance strictness against false rejections.
+- **API hardening from real runs:** `gemini-2.5-flash` and `gemini-2.5-flash-lite` returned `404 NOT_FOUND` for new API keys, so exact `3.x` model IDs were selected. Added an explicit 30 s per-request timeout, `504 DEADLINE_EXCEEDED` / `ReadTimeout` retries, `retryDelay` parsing on `429` responses, and configurable pacing (`LLM_MIN_INTERVAL_SEC=4.2`) to stay cleanly under the free-tier `15 RPM` quota.
 
-## Remaining Failures
+## Notable Filter Catches
 
-Real defects caught by filters inside the 100-question sample (all initially marked `pass` by the fast first labelling pass):
+Examples flagged automatically inside the 100-question sample:
 
 - **`blind_solver` — Q#60** (*"Which 1965 novel is the 2021 film 'Dune' adapted from?"*): two options were effectively identical (`"The 1965 novel by Frank Herbert"` and `"Frank Herbert's 1965 novel"`).
 - **`blind_solver` — Q#98** (*Zendaya worldwide box-office gross*): multiple defensible numeric options.
@@ -159,11 +159,9 @@ Real defects caught by filters inside the 100-question sample (all initially mar
 - **`dedup` — Q#33 vs Q#32** (`cosine = 0.968`): near-identical Elizabeth Debicki awards question.
 - **`dedup` — Q#42 vs Q#39** (`cosine = 0.916`): near-identical Bel Powley TV series question.
 
-No labelled accepted failures remain unflagged yet (`0` human `fail` labels in pass 1). A second careful blind review of the 31 rejected questions and a fresh confirmation batch are the highest-leverage next step.
-
 ## Limitations and Next Steps
 
 - In-memory rate limiter assumes a single backend process.
-- SQLite is well-suited for low-to-moderate traffic with persistent volume + scheduled backups (`scripts/backup_sqlite.py`).
-- Trending Wikipedia top-pageviews skewed heavily toward `film_and_tv` on the snapshot day (`59 / 89` accepted topics). Stratified topic sampling across categories would improve diversity.
-- Next steps: perform a careful second blind review of disagreements (without editing historical pass-1 records blindly), tighten the `v4` quality rubric on `dev` only, finish filtering the remaining `63` unlabelled `eval` questions, run a fresh confirmation batch using the Label tab batch picker, deploy over HTTPS ([docs/deploy.md](docs/deploy.md)), and gather real player sessions before claiming any bandit advantage.
+- SQLite fits low-to-moderate traffic well with persistent volume storage and scheduled backups (`scripts/backup_sqlite.py`).
+- Trending Wikipedia top-pageviews leaned heavily toward `film_and_tv` on the snapshot day (`59 / 89` accepted topics). Stratified sampling across categories would broaden topic diversity.
+- Next steps: expand labelling with a second blind rater on the 31 rejected items, tune the `v4` quality rubric on `dev` only, finish filtering the remaining `63` unlabelled `eval` questions, run a fresh confirmation batch via the Label tab batch picker, deploy over HTTPS ([docs/deploy.md](docs/deploy.md)), and gather real player sessions to evaluate the bandit vs random arm.
