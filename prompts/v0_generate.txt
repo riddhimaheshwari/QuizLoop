@@ -1,0 +1,15 @@
+Write one multiple-choice trivia question based on the Wikipedia summary below.
+
+Return JSON matching the schema with:
+- question: clear trivia question text
+- options: exactly 4 distinct answer choices
+- correct_index: 0-based index (0, 1, 2, or 3) of the correct option
+- explanation: short explanation of the correct answer
+- evidence_quote: an exact quote copied from the summary that supports the answer
+- difficulty: "easy", "medium", or "hard"
+
+{existing_hint}
+
+Topic: {title}
+Summary:
+{source_text}
